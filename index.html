@@ -1,0 +1,523 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=1400, initial-scale=1.0">
+    <title>基金实时估值看板</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700;900&display=swap');
+        body { min-width: 1380px; font-family: 'Inter', -apple-system, sans-serif; user-select: none; }
+        
+        .up-color { color: #ef4444; } 
+        .down-color { color: #22c55e; } 
+        
+        .loading-spin { animation: spin 1s linear infinite; }
+        @keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+
+        .styled-input {
+            width: 90px;
+            height: 34px;
+            border: 1px solid #e2e8f0;
+            border-radius: 8px;
+            padding: 0 8px;
+            text-align: center;
+            font-size: 12px;
+            font-weight: 600;
+            background-color: #ffffff;
+            transition: all 0.2s;
+        }
+        .styled-input:disabled { background-color: #f1f5f9; cursor: not-allowed; color: #94a3b8; }
+        .styled-input:focus { border-color: #4f46e5; outline: none; box-shadow: 0 0 0 3px rgba(79, 70, 229, 0.1); }
+
+        .table-container { max-height: calc(100vh - 400px); overflow-y: auto; }
+        .tool-panel { display: none; background: #fcfcfc; }
+        .tool-panel.active { display: table-row; }
+        
+        .modal-overlay { display: none; position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(15, 23, 42, 0.4); backdrop-filter: blur(4px); z-index: 50; }
+        .modal-content { position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%); width: 750px; z-index: 60; display: none; }
+        
+        .sort-header { cursor: pointer; transition: background 0.2s; white-space: nowrap; }
+        .sort-header:hover { background: #f1f5f9; }
+
+        .drag-handle { cursor: grab; }
+        .drag-handle:active { cursor: grabbing; }
+        .dragging { opacity: 0.5; background: #eef2ff !important; }
+
+        .lock-btn { transition: all 0.2s; color: #cbd5e1; }
+        .lock-btn.locked { color: #6366f1; }
+    </style>
+</head>
+<body class="bg-[#f8fafc] text-slate-900">
+    <div id="modalOverlay" class="modal-overlay" onclick="closeTradeModal()"></div>
+    <div id="tradeModal" class="modal-content">
+        <div class="bg-white rounded-[32px] p-8 shadow-2xl border border-slate-100">
+            <div class="flex justify-between items-center mb-6">
+                <div>
+                    <h3 class="text-xl font-black text-slate-800">交易管理中心</h3>
+                    <p class="text-[10px] text-slate-400 font-bold tracking-widest mt-1">TRANSACTION & AIP MANAGEMENT</p>
+                </div>
+                <button onclick="closeTradeModal()" class="text-slate-400 hover:text-slate-600 p-2">
+                    <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"></path></svg>
+                </button>
+            </div>
+            <div id="modalList" class="space-y-3 max-h-[450px] overflow-y-auto pr-2 font-sans"></div>
+            <div class="mt-6 pt-6 border-t border-slate-100 flex justify-between items-center text-xs text-slate-400">
+                <p>买入/定投: 次日0:00确认 | 赎回: 次日9:15确认</p>
+                <button onclick="clearAllTrades()" class="font-bold text-red-500 hover:underline">清空记录</button>
+            </div>
+        </div>
+    </div>
+
+    <div class="max-w-[1750px] mx-auto p-8">
+        <header class="flex justify-between items-end mb-8">
+            <div>
+                <h1 class="text-4xl font-black tracking-tight text-slate-800 italic">基金<span class="text-indigo-600">实时估值看板</span></h1>
+                <p class="text-slate-400 font-bold text-xs mt-2 uppercase tracking-widest">Online Fund Valuation Dashboard</p>
+            </div>
+            <div class="flex items-center gap-4">
+                <div class="relative flex bg-white shadow-sm border border-slate-200 rounded-2xl p-1.5 w-[400px]">
+                    <input id="newFundCode" type="text" placeholder="在此处输入6位基金代码..." class="bg-transparent pl-3 pr-2 py-1.5 flex-1 outline-none text-sm font-semibold">
+                    <button onclick="addFundFromInput()" class="bg-indigo-600 hover:bg-indigo-700 text-white px-6 py-1.5 rounded-xl font-bold transition text-sm">添加</button>
+                </div>
+                <button onclick="fetchAllData()" class="flex items-center gap-2 bg-white border border-slate-200 hover:border-indigo-500 px-5 py-3 rounded-2xl shadow-sm transition-all text-sm font-bold">
+                    <svg id="refreshIcon" class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"></path></svg>
+                    立即刷新
+                </button>
+            </div>
+        </header>
+
+        <!-- Stats Grid -->
+        <div class="grid grid-cols-4 gap-5 mb-8">
+            <div class="bg-white p-6 rounded-[28px] border border-slate-100 shadow-sm">
+                <p class="text-[10px] text-slate-400 font-black uppercase mb-1 tracking-widest">持仓总金额</p>
+                <div id="summaryTotal" class="text-2xl font-black text-slate-800">¥ 0.00</div>
+            </div>
+            <div class="bg-white p-6 rounded-[28px] border border-slate-100 shadow-sm cursor-pointer hover:border-indigo-400 transition-all" onclick="showTradeDetails()">
+                <div class="flex justify-between items-center mb-1">
+                    <p class="text-[10px] text-indigo-600 font-black uppercase tracking-widest">交易管理中心</p>
+                    <span class="flex h-2 w-2 rounded-full bg-indigo-500 animate-pulse"></span>
+                </div>
+                <div id="summaryTradeCount" class="text-2xl font-black text-indigo-600">0 笔待办</div>
+            </div>
+            <div class="bg-white p-6 rounded-[28px] border border-slate-100 shadow-sm">
+                <p class="text-[10px] text-slate-400 font-black uppercase mb-1 tracking-widest">今日盈亏</p>
+                <div id="summaryDayProfit" class="text-2xl font-black">¥ 0.00</div>
+            </div>
+            <div class="bg-white p-6 rounded-[28px] border border-slate-100 shadow-sm">
+                <p class="text-[10px] text-slate-400 font-black uppercase mb-1 tracking-widest">持有总收益 / 收益率</p>
+                <div class="flex items-baseline gap-2">
+                    <span id="summaryTotalProfit" class="text-2xl font-black">¥ 0.00</span>
+                    <span id="summaryTotalRate" class="text-sm font-bold text-slate-400">0.00%</span>
+                </div>
+            </div>
+        </div>
+
+        <div class="bg-white rounded-[32px] border border-slate-100 overflow-hidden shadow-sm">
+            <div class="table-container">
+                <table class="w-full text-left border-collapse">
+                    <thead>
+                        <tr class="bg-slate-50/50 sticky top-0 z-20 backdrop-blur-xl">
+                            <th class="pl-8 py-6 w-16 text-[10px] font-black text-slate-400 uppercase tracking-widest text-center">排序</th>
+                            <th class="px-4 py-6 text-[10px] font-black text-slate-400 uppercase tracking-widest min-w-[280px]">基金名称</th>
+                            <th class="px-4 py-6 text-[10px] font-black text-slate-400 uppercase tracking-widest text-center">持仓成本 / 持仓份额</th>
+                            <th onclick="toggleSort('mv')" class="px-4 py-6 text-[10px] font-black text-slate-400 uppercase tracking-widest text-right sort-header">持仓金额 <span id="sort-mv"></span></th>
+                            <th onclick="toggleSort('tp')" class="px-4 py-6 text-[10px] font-black text-slate-400 uppercase tracking-widest text-right sort-header">持有收益 / 收益率 <span id="sort-tp"></span></th>
+                            <th onclick="toggleSort('dp')" class="px-4 py-6 text-[10px] font-black text-slate-400 uppercase tracking-widest text-right sort-header">今日盈亏 <span id="sort-dp"></span></th>
+                            <th onclick="toggleSort('dr')" class="px-4 py-6 text-[10px] font-black text-slate-400 uppercase tracking-widest text-right sort-header">今日估值涨幅 <span id="sort-dr"></span></th>
+                            <th class="pr-8 py-6 text-right text-[10px] font-black text-slate-400 uppercase">操作</th>
+                        </tr>
+                    </thead>
+                    <tbody id="fundListBody"></tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        let myFunds = JSON.parse(localStorage.getItem('fund_v8_data')) || [];
+        let globalTrades = JSON.parse(localStorage.getItem('fund_v8_trades')) || [];
+        let currentSort = { field: null, order: 'desc' }; 
+        let dragTarget = null;
+
+        function save(skipRender = false) { 
+            localStorage.setItem('fund_v8_data', JSON.stringify(myFunds)); 
+            localStorage.setItem('fund_v8_trades', JSON.stringify(globalTrades));
+            if (!skipRender) {
+                calculateValues();
+                updateUI();
+            }
+        }
+
+        function calculateValues() {
+            myFunds.forEach(f => {
+                const shares = parseFloat(f.shares) || 0;
+                const cost = parseFloat(f.cost) || 0;
+                const cur = f.currentVal || 0;
+                const last = f.lastValue || 0;
+                
+                f._mv = shares * cur;
+                f._tp = shares > 0 ? (cur - cost) * shares : 0;
+                f._tr = (shares > 0 && cost > 0) ? ((cur - cost) / cost) * 100 : 0;
+                f._dp = shares * (cur - last);
+                f._dr = f.changeRate || 0;
+            });
+        }
+
+        function runConfirmationEngine() {
+            const now = new Date();
+            let changed = false;
+            globalTrades.forEach(t => {
+                if (t.status === 'completed' || t.status === 'cancelled') return;
+                const tradeDate = new Date(t.timestamp);
+                const isNextDay = now.getDate() !== tradeDate.getDate() || now.getMonth() !== tradeDate.getMonth() || now.getFullYear() !== tradeDate.getFullYear();
+                let shouldConfirm = false;
+                if (t.type === 'buy' || t.type === 'aip') { if (isNextDay) shouldConfirm = true; } 
+                else if (t.type === 'redeem') { if (isNextDay && (now.getHours() > 9 || (now.getHours() === 9 && now.getMinutes() >= 15))) shouldConfirm = true; }
+
+                if (shouldConfirm) {
+                    const fund = myFunds.find(f => f.code === t.fundCode);
+                    if (fund) {
+                        const currentShares = parseFloat(fund.shares) || 0;
+                        const currentCost = parseFloat(fund.cost) || 0;
+                        if (t.type === 'buy' || t.type === 'aip') {
+                            const newShares = t.amount / (fund.currentVal || 1);
+                            const totalShares = currentShares + newShares;
+                            const totalCostVal = (currentCost * currentShares) + t.amount;
+                            fund.shares = totalShares.toFixed(2);
+                            fund.cost = (totalCostVal / totalShares).toFixed(4);
+                        } else if (t.type === 'redeem') { fund.shares = Math.max(0, currentShares - t.shares).toFixed(2); }
+                        t.status = 'completed';
+                        changed = true;
+                    }
+                }
+            });
+            if (changed) save();
+        }
+
+        function toggleSort(field) {
+            if (currentSort.field === field) {
+                currentSort.order = currentSort.order === 'asc' ? 'desc' : 'asc';
+            } else {
+                currentSort.field = field;
+                currentSort.order = 'desc';
+            }
+            renderTable();
+        }
+
+        function renderTable() {
+            calculateValues();
+            if (currentSort.field) {
+                myFunds.sort((a, b) => {
+                    const valA = a[`_${currentSort.field}`];
+                    const valB = b[`_${currentSort.field}`];
+                    return currentSort.order === 'asc' ? valA - valB : valB - valA;
+                });
+            }
+
+            ['mv', 'tp', 'dp', 'dr'].forEach(f => {
+                const el = document.getElementById(`sort-${f}`);
+                if (currentSort.field === f) {
+                    el.innerText = currentSort.order === 'asc' ? '↑' : '↓';
+                    el.className = "text-indigo-600 font-bold ml-1";
+                } else { el.innerText = ''; }
+            });
+
+            const body = document.getElementById('fundListBody');
+            body.innerHTML = '';
+            
+            myFunds.forEach((f, i) => {
+                const tr = document.createElement('tr');
+                tr.draggable = true;
+                tr.dataset.code = f.code;
+                tr.className = "hover:bg-slate-50/50 group border-b border-slate-50 transition cursor-pointer";
+                
+                // 拖拽事件
+                tr.addEventListener('dragstart', handleDragStart);
+                tr.addEventListener('dragover', handleDragOver);
+                tr.addEventListener('drop', handleDrop);
+                tr.addEventListener('dragend', handleDragEnd);
+
+                tr.onclick = (e) => {
+                    if (e.target.closest('input') || e.target.closest('button')) return;
+                    const p = document.getElementById(`tool-${f.code}`);
+                    const isActive = p.classList.contains('active');
+                    document.querySelectorAll('.tool-panel').forEach(el => el.classList.remove('active'));
+                    if(!isActive) p.classList.add('active');
+                };
+                
+                const isLocked = f.locked !== false; // 默认锁定
+
+                tr.innerHTML = `
+                    <td class="pl-8 py-6 text-slate-300 font-mono text-xs drag-handle text-center">
+                        <div class="flex flex-col items-center gap-1">
+                            <svg class="w-3 h-3 text-slate-200" fill="currentColor" viewBox="0 0 20 20"><path d="M5 8a1 1 0 011-1h1a1 1 0 110 2H6a1 1 0 01-1-1zm5 0a1 1 0 011-1h1a1 1 0 110 2h-1a1 1 0 01-1-1zm5 0a1 1 0 011-1h1a1 1 0 110 2h-1a1 1 0 01-1-1zM5 12a1 1 0 011-1h1a1 1 0 110 2H6a1 1 0 01-1-1zm5 0a1 1 0 011-1h1a1 1 0 110 2h-1a1 1 0 01-1-1zm5 0a1 1 0 011-1h1a1 1 0 110 2h-1a1 1 0 01-1-1z"></path></svg>
+                            <span>${i+1}</span>
+                        </div>
+                    </td>
+                    <td class="px-4 py-6">
+                        <div class="flex flex-col">
+                            <span class="font-bold text-sm text-slate-800 break-words leading-tight">${f.name || '获取中...'}</span>
+                            <span class="text-[10px] text-slate-400 font-mono tracking-tighter mt-1">${f.code}</span>
+                        </div>
+                    </td>
+                    <td class="px-4 py-6 text-center">
+                        <div class="flex items-center justify-center gap-2">
+                            <input type="number" step="0.0001" ${isLocked ? 'disabled' : ''} value="${f.cost}" oninput="updateFundValue('${f.code}', 'cost', this.value)" class="styled-input" placeholder="成本">
+                            <input type="number" step="0.01" ${isLocked ? 'disabled' : ''} value="${f.shares}" oninput="updateFundValue('${f.code}', 'shares', this.value)" class="styled-input" placeholder="份额">
+                            <button onclick="toggleLock('${f.code}')" class="lock-btn ${isLocked ? 'locked' : ''} ml-1 p-1 hover:bg-slate-100 rounded">
+                                ${isLocked ? 
+                                    '<svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z"></path></svg>' : 
+                                    '<svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 11V7a4 4 0 118 0m-4 8v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2z"></path></svg>'
+                                }
+                            </button>
+                        </div>
+                    </td>
+                    <td class="px-4 py-6 text-right font-black text-sm" id="mv-${f.code}">--</td>
+                    <td class="px-4 py-6 text-right" id="tp-container-${f.code}">
+                        <div class="flex flex-col items-end">
+                            <span id="tp-${f.code}" class="font-black text-sm">--</span>
+                            <span id="tr-${f.code}" class="text-[10px] font-bold opacity-60">--</span>
+                        </div>
+                    </td>
+                    <td class="px-4 py-6 text-right font-black text-sm" id="dp-${f.code}">--</td>
+                    <td class="px-4 py-6 text-right font-bold text-xs" id="dr-${f.code}">--</td>
+                    <td class="pr-8 py-6 text-right">
+                        <button onclick="removeFund('${f.code}')" class="text-slate-200 hover:text-red-500 transition"><svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" stroke-width="2.5"></path></svg></button>
+                    </td>
+                `;
+
+                const tool = document.createElement('tr');
+                tool.id = `tool-${f.code}`;
+                tool.className = "tool-panel";
+                tool.innerHTML = `
+                    <td colspan="8" class="p-6">
+                        <div class="bg-indigo-50/30 border border-indigo-100 rounded-[24px] p-6 flex items-center justify-between">
+                            <div class="flex items-center gap-8">
+                                <div class="flex flex-col gap-1">
+                                    <span class="text-[10px] text-indigo-400 font-bold ml-1">交易金额 (买入/定投)</span>
+                                    <input id="amt-${f.code}" type="number" placeholder="¥ 0.00" class="w-32 bg-white border border-slate-200 rounded-lg px-3 py-2 text-xs outline-none focus:border-indigo-400">
+                                </div>
+                                <div class="flex flex-col gap-1">
+                                    <span class="text-[10px] text-indigo-400 font-bold ml-1">交易份额 (仅赎回)</span>
+                                    <input id="shs-${f.code}" type="number" placeholder="0.00 份" class="w-32 bg-white border border-slate-200 rounded-lg px-3 py-2 text-xs outline-none focus:border-indigo-400">
+                                </div>
+                                <div class="flex gap-2 pt-4">
+                                    <button onclick="recordTrade('${f.code}', 'buy')" class="bg-red-500 text-white px-6 py-2 rounded-xl text-xs font-bold hover:bg-red-600 shadow-sm transition">买入</button>
+                                    <button onclick="recordTrade('${f.code}', 'aip')" class="bg-indigo-600 text-white px-6 py-2 rounded-xl text-xs font-bold hover:bg-indigo-700 shadow-sm transition">加入定投计划</button>
+                                    <button onclick="recordTrade('${f.code}', 'redeem')" class="bg-green-600 text-white px-6 py-2 rounded-xl text-xs font-bold hover:bg-green-700 shadow-sm transition">赎回</button>
+                                </div>
+                            </div>
+                            <div class="text-[9px] text-slate-400 font-bold max-w-[200px] leading-relaxed text-right">
+                                提示：买入/定投填写“金额”，赎回填写“份额”。<br/>交易将在次日对应时间点自动结算并更新持仓。
+                            </div>
+                        </div>
+                    </td>
+                `;
+                body.appendChild(tr);
+                body.appendChild(tool);
+            });
+            updateUI();
+        }
+
+        // 拖拽逻辑实现
+        function handleDragStart(e) { dragTarget = this; this.classList.add('dragging'); e.dataTransfer.effectAllowed = 'move'; }
+        function handleDragOver(e) { e.preventDefault(); e.dataTransfer.dropEffect = 'move'; }
+        function handleDrop(e) {
+            e.preventDefault();
+            if (this === dragTarget) return;
+            const allNodes = Array.from(document.querySelectorAll('#fundListBody tr:not(.tool-panel)'));
+            const fromIdx = allNodes.indexOf(dragTarget);
+            const toIdx = allNodes.indexOf(this);
+            const [movedItem] = myFunds.splice(fromIdx, 1);
+            myFunds.splice(toIdx, 0, movedItem);
+            currentSort.field = null; // 手动排序后清除自动排序
+            save();
+            renderTable();
+        }
+        function handleDragEnd() { this.classList.remove('dragging'); }
+
+        function toggleLock(code) {
+            const fund = myFunds.find(f => f.code === code);
+            if(fund) {
+                fund.locked = (fund.locked === false) ? true : false;
+                save();
+                renderTable();
+            }
+        }
+
+        function updateFundValue(code, field, val) {
+            const fund = myFunds.find(f => f.code === code);
+            if(fund) { fund[field] = val; save(); }
+        }
+
+        function recordTrade(code, type) {
+            const amt = parseFloat(document.getElementById(`amt-${code}`).value) || 0;
+            const shs = parseFloat(document.getElementById(`shs-${code}`).value) || 0;
+            if (type === 'redeem' && shs <= 0) return;
+            if (type !== 'redeem' && amt <= 0) return;
+
+            const f = myFunds.find(x => x.code === code);
+            const trade = {
+                id: Date.now(),
+                timestamp: Date.now(),
+                fundCode: f.code,
+                fundName: f.name,
+                type: type,
+                amount: amt,
+                shares: shs,
+                time: new Date().toLocaleString('zh-CN', { hour12: false }),
+                status: 'pending'
+            };
+            globalTrades.unshift(trade);
+            document.getElementById(`amt-${code}`).value = '';
+            document.getElementById(`shs-${code}`).value = '';
+            save();
+            showTradeDetails();
+        }
+
+        function updateUI() {
+            let totalMv = 0, totalDp = 0, totalHp = 0, totalCostBase = 0;
+            myFunds.forEach((f) => {
+                const elMv = document.getElementById(`mv-${f.code}`);
+                if(elMv) {
+                    elMv.innerText = `¥${f._mv.toFixed(2)}`;
+                    const elTp = document.getElementById(`tp-${f.code}`);
+                    elTp.innerText = `${f._tp >= 0 ? '+' : ''}${f._tp.toFixed(2)}`;
+                    elTp.className = `font-black text-sm ${f._tp >= 0 ? 'up-color' : 'down-color'}`;
+                    
+                    const elTr = document.getElementById(`tr-${f.code}`);
+                    elTr.innerText = `${f._tr >= 0 ? '+' : ''}${f._tr.toFixed(2)}%`;
+                    elTr.className = `text-[10px] font-bold ${f._tr >= 0 ? 'up-color' : 'down-color'}`;
+
+                    const elDp = document.getElementById(`dp-${f.code}`);
+                    elDp.innerText = `${f._dp >= 0 ? '+' : ''}${f._dp.toFixed(2)}`;
+                    elDp.className = `px-4 py-6 text-right font-black text-sm ${f._dp >= 0 ? 'up-color' : 'down-color'}`;
+                    
+                    const elDr = document.getElementById(`dr-${f.code}`);
+                    elDr.innerText = `${f._dr >= 0 ? '+' : ''}${f._dr.toFixed(2)}%`;
+                    elDr.className = `px-4 py-6 text-right font-bold text-xs ${f._dr >= 0 ? 'up-color' : 'down-color'}`;
+                }
+                totalMv += f._mv; totalDp += f._dp; totalHp += f._tp;
+                totalCostBase += (parseFloat(f.cost) * parseFloat(f.shares)) || 0;
+            });
+            document.getElementById('summaryTotal').innerText = `¥ ${totalMv.toFixed(2)}`;
+            const pendingCount = globalTrades.filter(t => t.status === 'pending').length;
+            document.getElementById('summaryTradeCount').innerText = `${pendingCount} 笔待办`;
+            document.getElementById('summaryDayProfit').innerText = `¥ ${totalDp.toFixed(2)}`;
+            document.getElementById('summaryDayProfit').className = `text-2xl font-black ${totalDp >= 0 ? 'up-color' : 'down-color'}`;
+            document.getElementById('summaryTotalProfit').innerText = `¥ ${totalHp.toFixed(2)}`;
+            document.getElementById('summaryTotalProfit').className = `text-2xl font-black ${totalHp >= 0 ? 'up-color' : 'down-color'}`;
+            
+            const totalRate = totalCostBase > 0 ? (totalHp / totalCostBase) * 100 : 0;
+            document.getElementById('summaryTotalRate').innerText = `${totalRate >= 0 ? '+' : ''}${totalRate.toFixed(2)}%`;
+            document.getElementById('summaryTotalRate').className = `text-sm font-bold ${totalRate >= 0 ? 'up-color' : 'down-color'}`;
+        }
+
+        async function fetchAllData() {
+            const icon = document.getElementById('refreshIcon');
+            if(icon) icon.classList.add('loading-spin');
+            let loaded = 0;
+            if(myFunds.length === 0 && icon) icon.classList.remove('loading-spin');
+            
+            runConfirmationEngine(); 
+
+            myFunds.forEach(fund => {
+                const script = document.createElement('script');
+                script.src = `https://fundgz.1234567.com.cn/js/${fund.code}.js?rt=${Date.now()}`;
+                window.jsonpgz = (data) => {
+                    const target = myFunds.find(x => x.code === data.fundcode);
+                    if(target) {
+                        target.name = data.name; target.lastValue = parseFloat(data.dwjz);
+                        target.currentVal = parseFloat(data.gsz); target.changeRate = parseFloat(data.gszzl);
+                    }
+                    if(++loaded >= myFunds.length) { 
+                        renderTable();
+                        if(icon) icon.classList.remove('loading-spin'); 
+                    }
+                };
+                document.body.appendChild(script);
+            });
+        }
+
+        function showTradeDetails() {
+            runConfirmationEngine();
+            const list = document.getElementById('modalList');
+            list.innerHTML = '';
+            if(globalTrades.length === 0) {
+                list.innerHTML = `<div class="py-20 text-center text-slate-300 italic">暂无历史记录</div>`;
+            } else {
+                globalTrades.forEach((t) => {
+                    const typeMap = { buy: '单笔', redeem: '赎回', aip: '定投' };
+                    const isCompleted = t.status === 'completed';
+                    const isCancelled = t.status === 'cancelled';
+                    const displayVal = t.type === 'redeem' ? `${t.shares} 份` : `¥${t.amount}`;
+                    
+                    list.innerHTML += `
+                        <div class="bg-slate-50 p-4 rounded-2xl flex justify-between items-center border border-slate-100 group transition hover:shadow-md">
+                            <div class="flex items-center gap-4">
+                                <div class="w-12 h-12 flex items-center justify-center rounded-xl font-black text-xs ${isCompleted ? 'bg-slate-200 text-slate-500' : isCancelled ? 'bg-red-50 text-red-300' : 'bg-indigo-100 text-indigo-600'}">${typeMap[t.type]}</div>
+                                <div>
+                                    <div class="text-xs font-bold text-slate-700">${t.fundName}</div>
+                                    <div class="text-[10px] text-slate-400 font-mono mt-0.5">${t.time}</div>
+                                </div>
+                            </div>
+                            <div class="flex items-center gap-6">
+                                <div class="text-right">
+                                    <div class="text-sm font-black text-slate-800 ${isCancelled ? 'line-through opacity-40' : ''}">${displayVal}</div>
+                                    <div class="text-[10px] font-bold ${isCompleted ? 'text-green-500' : isCancelled ? 'text-red-400' : 'text-orange-400'}">
+                                        ${isCompleted ? '已完成结转' : isCancelled ? '已取消计划' : '等待次日结转'}
+                                    </div>
+                                </div>
+                                <div class="flex items-center gap-2">
+                                    ${(!isCompleted && !isCancelled) ? `<button onclick="cancelTrade(${t.id})" class="text-red-400 hover:text-red-600 text-[10px] font-bold border border-red-100 px-2 py-1 rounded">取消</button>` : ''}
+                                    <button onclick="removeTrade(${t.id})" class="text-slate-300 hover:text-slate-600 p-2"><svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" stroke-width="2.5"></path></svg></button>
+                                </div>
+                            </div>
+                        </div>`;
+                });
+            }
+            document.getElementById('tradeModal').style.display = 'block';
+            document.getElementById('modalOverlay').style.display = 'block';
+        }
+
+        function cancelTrade(id) { 
+            const t = globalTrades.find(x => x.id === id);
+            if(t) { t.status = 'cancelled'; save(); showTradeDetails(); }
+        }
+
+        function closeTradeModal() { 
+            document.getElementById('tradeModal').style.display = 'none'; 
+            document.getElementById('modalOverlay').style.display = 'none'; 
+        }
+
+        function clearAllTrades() { if(confirm('确定清空所有交易流水？')) { globalTrades = []; save(); showTradeDetails(); } }
+
+        function addFundFromInput() {
+            const code = document.getElementById('newFundCode').value.trim();
+            if(/^\d{6}$/.test(code)) {
+                if(myFunds.some(x => x.code === code)) return;
+                myFunds.push({ code, name: '加载中...', cost: '', shares: '', currentVal: 0, lastValue: 0, changeRate: 0, locked: false });
+                save(true); fetchAllData();
+                document.getElementById('newFundCode').value = '';
+            }
+        }
+
+        function removeFund(code) { 
+            if(confirm('移除此基金将丢失所有本地记录，确定？')) { myFunds = myFunds.filter(f => f.code !== code); save(); renderTable(); } 
+        }
+        
+        function removeTrade(id) { globalTrades = globalTrades.filter(t => t.id !== id); save(); showTradeDetails(); }
+
+        window.onload = () => { 
+            renderTable(); 
+            fetchAllData(); 
+            setInterval(fetchAllData, 300000); 
+            setInterval(runConfirmationEngine, 60000); 
+        };
+    </script>
+    <footer style="text-align: center; padding: 20px; color: #666; font-size: 14px; font-family: sans-serif;">
+    <p>© 2026 Made by newtonliu</p>
+    </footer>
+</body>
+</html>
